@@ -6,26 +6,8 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Iterable
 
-import textstat
-
-# Lazy-imported to keep startup memory low; loaded on first analysis call.
-np = None  # type: ignore[assignment]
-TfidfVectorizer = None  # type: ignore[assignment]
-sk_text = None  # type: ignore[assignment]
-
-
-def _ensure_sklearn() -> None:
-    global np, TfidfVectorizer, sk_text, _STOPWORDS
-    if TfidfVectorizer is not None:
-        return
-    import numpy as _np
-    from sklearn.feature_extraction.text import TfidfVectorizer as _Tfidf
-    from sklearn.feature_extraction import text as _sk_text
-
-    np = _np
-    TfidfVectorizer = _Tfidf
-    sk_text = _sk_text
-    _STOPWORDS = set(_sk_text.ENGLISH_STOP_WORDS) | _CUSTOM_STOPWORDS
+import math
+from collections import Counter
 
 from .page_fetch import PageInfo, fetch_page
 from .serp import SerpResult
@@ -71,12 +53,25 @@ class ContentAnalysisReport:
         return d
 
 
-_CUSTOM_STOPWORDS = {
-    "use", "using", "used", "uses", "make", "makes", "made", "way",
-    "thing", "things", "really", "just", "like", "also", "may", "many",
-    "much", "see", "get", "want", "need", "best", "new",
+# Compact English stopword list (curated subset of NLTK / sklearn lists).
+_STOPWORDS: set[str] = {
+    "a","about","above","after","again","against","all","am","an","and","any",
+    "are","as","at","be","because","been","before","being","below","between",
+    "both","but","by","can","could","did","do","does","doing","don","down",
+    "during","each","few","for","from","further","had","has","have","having",
+    "he","her","here","hers","herself","him","himself","his","how","i","if",
+    "in","into","is","it","its","itself","just","me","more","most","my",
+    "myself","no","nor","not","now","of","off","on","once","only","or",
+    "other","our","ours","ourselves","out","over","own","same","she",
+    "should","so","some","such","than","that","the","their","theirs",
+    "them","themselves","then","there","these","they","this","those",
+    "through","to","too","under","until","up","very","was","we","were",
+    "what","when","where","which","while","who","whom","why","will","with",
+    "would","you","your","yours","yourself","yourselves",
+    "use","using","used","uses","make","makes","made","way",
+    "thing","things","really","like","also","may","many",
+    "much","see","get","want","need","best","new",
 }
-_STOPWORDS: set[str] = set(_CUSTOM_STOPWORDS)  # extended on first sklearn load
 
 
 def _normalize_keyword(kw: str) -> str:
@@ -104,29 +99,79 @@ def _first_n_words(text: str, n: int) -> str:
     return " ".join(text.split()[:n])
 
 
-def _build_corpus_terms(corpus: list[str], top_n: int = 100):
-    """Return top_n terms by mean TF-IDF across the corpus."""
-    _ensure_sklearn()
+_VOWEL_GROUPS_RE = re.compile(r"[aeiouy]+", re.I)
+
+
+def _count_syllables(word: str) -> int:
+    """Approximate syllable count using vowel groups (good enough for Flesch)."""
+    w = word.lower().strip()
+    if not w or not any(c.isalpha() for c in w):
+        return 0
+    if w.endswith("e") and len(w) > 2 and not w.endswith("le"):
+        w = w[:-1]
+    groups = _VOWEL_GROUPS_RE.findall(w)
+    return max(len(groups), 1)
+
+
+def _flesch_reading_ease(text: str) -> float:
+    """Pure-Python Flesch Reading Ease score."""
+    if not text:
+        return 0.0
+    sentences = re.split(r"[.!?]+", text)
+    sentences = [s for s in sentences if s.strip()]
+    n_sentences = max(len(sentences), 1)
+    words = re.findall(r"[A-Za-z][A-Za-z'\-]*", text)
+    n_words = max(len(words), 1)
+    n_syllables = sum(_count_syllables(w) for w in words)
+    asl = n_words / n_sentences
+    asw = n_syllables / n_words
+    return round(206.835 - 1.015 * asl - 84.6 * asw, 2)
+
+
+_TOKEN_RE = re.compile(r"\b[a-zA-Z][a-zA-Z\-']{2,}\b")
+
+
+def _tokenize_for_tfidf(text: str) -> list[str]:
+    return [t.lower() for t in _TOKEN_RE.findall(text)]
+
+
+def _doc_terms(text: str) -> Counter[str]:
+    """Unigrams + bigrams (skip-stopword), counts."""
+    toks = [t for t in _tokenize_for_tfidf(text) if t not in _STOPWORDS and len(t) >= 3]
+    counts: Counter[str] = Counter(toks)
+    # bigrams (only when neither side is a stopword and both ≥ 3 chars)
+    raw = _tokenize_for_tfidf(text)
+    for a, b in zip(raw, raw[1:]):
+        if a in _STOPWORDS or b in _STOPWORDS or len(a) < 3 or len(b) < 3:
+            continue
+        counts[f"{a} {b}"] += 1
+    return counts
+
+
+def _build_corpus_terms(corpus: list[str], top_n: int = 100) -> tuple[list[str], list[float]]:
+    """Pure-Python TF-IDF: return top_n terms by mean TF-IDF across the corpus."""
     if not any(corpus):
-        return [], np.zeros((0, 0))
-    # max_df only makes sense with multiple docs; collapse to 1.0 for tiny corpora
+        return [], []
     n_docs = len(corpus)
-    max_df = 0.95 if n_docs >= 4 else 1.0
-    vec = TfidfVectorizer(
-        stop_words=list(_STOPWORDS),
-        ngram_range=(1, 2),
-        min_df=1,
-        max_df=max_df,
-        token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z\-']{2,}\b",
-    )
-    try:
-        matrix = vec.fit_transform(corpus)
-    except ValueError:
-        return [], np.zeros((0, 0))
-    scores = np.asarray(matrix.mean(axis=0)).ravel()
-    feat = vec.get_feature_names_out()
-    order = np.argsort(scores)[::-1][:top_n]
-    return [feat[i] for i in order], scores[order]
+    doc_term_counts: list[Counter[str]] = [_doc_terms(d) for d in corpus]
+    doc_lengths = [max(sum(c.values()), 1) for c in doc_term_counts]
+    df: Counter[str] = Counter()
+    for c in doc_term_counts:
+        df.update(c.keys())
+    # cap at max_df=0.95 when there are multiple docs
+    max_df = int(n_docs * 0.95) if n_docs >= 4 else n_docs
+    mean_scores: dict[str, float] = {}
+    for term, doc_freq in df.items():
+        if doc_freq > max_df:
+            continue
+        idf = math.log((1 + n_docs) / (1 + doc_freq)) + 1.0
+        total = 0.0
+        for c, length in zip(doc_term_counts, doc_lengths):
+            tf = c.get(term, 0) / length
+            total += tf * idf
+        mean_scores[term] = total / n_docs
+    ordered = sorted(mean_scores.items(), key=lambda x: x[1], reverse=True)[:top_n]
+    return [t for t, _ in ordered], [s for _, s in ordered]
 
 
 def _term_score_in_doc(term: str, doc: str) -> float:
@@ -214,7 +259,7 @@ async def analyze_content(
 
     # readability
     try:
-        flesch = float(textstat.flesch_reading_ease(target_text)) if target_text else 0.0
+        flesch = _flesch_reading_ease(target_text) if target_text else 0.0
     except Exception:
         flesch = 0.0
 
