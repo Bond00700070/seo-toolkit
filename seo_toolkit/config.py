@@ -18,8 +18,16 @@ class Settings:
     cache_ttl_seconds: int
 
 
+def _default_data_dir() -> Path:
+    # Fly.io persistent volume is mounted at /data; prefer it when writable.
+    fly_data = Path("/data")
+    if fly_data.exists() and os.access(fly_data, os.W_OK):
+        return fly_data / "seo_toolkit"
+    return Path.home() / ".seo_toolkit"
+
+
 def load_settings() -> Settings:
-    base = Path(os.environ.get("SEO_TK_DATA_DIR", Path.home() / ".seo_toolkit"))
+    base = Path(os.environ.get("SEO_TK_DATA_DIR", _default_data_dir()))
     base.mkdir(parents=True, exist_ok=True)
     return Settings(
         db_path=base / "seo_toolkit.sqlite3",
