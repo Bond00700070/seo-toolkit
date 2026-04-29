@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="grid md:grid-cols-2 gap-6">
+
+  <!-- Keyword Research -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h2 class="text-xl font-bold mb-1">Keyword Research</h2>
+    <p class="text-sm text-slate-500 mb-4">Expand a seed keyword via Google Suggest + intent classification.</p>
+
+    <form id="kw-form" class="space-y-3">
+      <input id="kw-seed" type="text" placeholder="Seed keyword (e.g. 'mt5 expert advisor')"
+             class="w-full px-3 py-2 border rounded-md focus:ring focus:ring-blue-200" required />
+      <div class="grid grid-cols-2 gap-3">
+        <input id="kw-locale" type="text" value="en-US"
+               class="px-3 py-2 border rounded-md" placeholder="Locale (en-US)"/>
+        <input id="kw-max" type="number" value="10" min="1" max="20"
+               class="px-3 py-2 border rounded-md" />
+      </div>
+      <div class="flex flex-wrap gap-3 text-sm">
+        <label class="flex items-center gap-1"><input type="checkbox" id="kw-alpha" checked> alphabet</label>
+        <label class="flex items-center gap-1"><input type="checkbox" id="kw-q" checked> question prefixes</label>
+        <label class="flex items-center gap-1"><input type="checkbox" id="kw-c" checked> commercial prefixes</label>
+      </div>
+      <button class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-md font-semibold">
+        Run keyword research
+      </button>
+    </form>
+
+    <div id="kw-status" class="text-sm text-slate-500 mt-3"></div>
+  </section>
+
+  <!-- Content Optimization -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h2 class="text-xl font-bold mb-1">Content Optimization</h2>
+    <p class="text-sm text-slate-500 mb-4">Compare your page against the top SERP results for a target keyword.</p>
+
+    <form id="content-form" class="space-y-3">
+      <input id="content-url" type="url" placeholder="https://yoursite.com/article" required
+             class="w-full px-3 py-2 border rounded-md" />
+      <input id="content-kw" type="text" placeholder="Target keyword" required
+             class="w-full px-3 py-2 border rounded-md" />
+      <div class="grid grid-cols-3 gap-3">
+        <input id="content-locale" type="text" value="en-US" class="px-3 py-2 border rounded-md" />
+        <input id="content-comp" type="number" value="8" min="1" max="10"
+               class="px-3 py-2 border rounded-md" />
+        <select id="content-provider" class="px-3 py-2 border rounded-md">
+          <option value="auto" selected>auto</option>
+          <option value="ddg">duckduckgo</option>
+          <option value="serpapi">serpapi {% if not settings.has_serpapi %}(no key){% endif %}</option>
+          <option value="searchapi">searchapi {% if not settings.has_searchapi %}(no key){% endif %}</option>
+        </select>
+      </div>
+      <button class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-md font-semibold">
+        Analyze content
+      </button>
+    </form>
+
+    <div id="content-status" class="text-sm text-slate-500 mt-3"></div>
+  </section>
+
+</div>
+
+<!-- Recent activity -->
+<div class="grid md:grid-cols-2 gap-6 mt-8">
+
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h3 class="font-bold mb-3">Recent Keyword Runs</h3>
+    {% if runs %}
+      <ul class="divide-y divide-slate-100 text-sm">
+      {% for r in runs %}
+        <li class="py-2 flex items-center justify-between">
+          <div>
+            <div class="font-semibold"><a href="/keywords/{{ r.id }}" class="hover:text-blue-600">{{ r.seed }}</a></div>
+            <div class="text-xs text-slate-500">{{ r.created_at }} · {{ r.keyword_count }} keywords · {{ r.locale }}</div>
+          </div>
+          <a href="/keywords/{{ r.id }}" class="text-blue-600 text-xs">View</a>
+        </li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-sm text-slate-400">No runs yet. Try one above.</p>
+    {% endif %}
+  </section>
+
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h3 class="font-bold mb-3">Recent Content Analyses</h3>
+    {% if analyses %}
+      <ul class="divide-y divide-slate-100 text-sm">
+      {% for a in analyses %}
+        <li class="py-2 flex items-center justify-between">
+          <div>
+            <div class="font-semibold"><a href="/content/{{ a.id }}" class="hover:text-emerald-700">{{ a.target_keyword }}</a></div>
+            <div class="text-xs text-slate-500 truncate max-w-md">{{ a.target_url }}</div>
+            <div class="text-xs text-slate-400">{{ a.created_at }} · {{ a.locale }}</div>
+          </div>
+          <a href="/content/{{ a.id }}" class="text-emerald-700 text-xs">View</a>
+        </li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-sm text-slate-400">No analyses yet.</p>
+    {% endif %}
+  </section>
+</div>
+
+<div class="mt-8 text-xs text-slate-400 text-center">
+  DB: <code>{{ settings.db_path }}</code> · Default SERP provider: <strong>{{ settings.serp_provider }}</strong>
+  {% if settings.has_serpapi %}· SerpAPI configured{% endif %}
+  {% if settings.has_searchapi %}· SearchAPI configured{% endif %}
+</div>
+
+<script>
+const kwForm = document.getElementById("kw-form");
+const kwStatus = document.getElementById("kw-status");
+kwForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  kwStatus.textContent = "Running… this may take 5-15 seconds.";
+  const body = {
+    seed: document.getElementById("kw-seed").value,
+    locale: document.getElementById("kw-locale").value || "en-US",
+    use_alphabet: document.getElementById("kw-alpha").checked,
+    use_question_prefixes: document.getElementById("kw-q").checked,
+    use_commercial_prefixes: document.getElementById("kw-c").checked,
+    max_per_source: parseInt(document.getElementById("kw-max").value || "10", 10),
+  };
+  try {
+    const r = await fetch("/api/keywords/research", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    kwStatus.textContent = `Done. ${j.summary.total} keywords. Redirecting…`;
+    setTimeout(() => location.href = `/keywords/${j.run_id}`, 600);
+  } catch (err) {
+    kwStatus.textContent = "Error: " + err;
+  }
+});
+
+const cForm = document.getElementById("content-form");
+const cStatus = document.getElementById("content-status");
+cForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  cStatus.textContent = "Fetching SERP + your page + competitors… 10-30s.";
+  const body = {
+    url: document.getElementById("content-url").value,
+    target_keyword: document.getElementById("content-kw").value,
+    locale: document.getElementById("content-locale").value || "en-US",
+    competitor_limit: parseInt(document.getElementById("content-comp").value || "8", 10),
+    serp_provider: document.getElementById("content-provider").value || null,
+  };
+  try {
+    const r = await fetch("/api/content/analyze", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    cStatus.textContent = "Done. Redirecting…";
+    setTimeout(() => location.href = `/content/${j.analysis_id}`, 600);
+  } catch (err) {
+    cStatus.textContent = "Error: " + err;
+  }
+});
+</script>
+
+{% endblock %}

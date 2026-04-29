@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ run.seed }} — Keywords{% endblock %}
+{% block content %}
+
+{% set p = run.payload %}
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <div class="flex items-center justify-between mb-2">
+    <h1 class="text-2xl font-bold">"{{ run.seed }}"</h1>
+    <span class="text-xs text-slate-500">{{ run.created_at }} · {{ run.locale }}</span>
+  </div>
+  <div class="text-sm text-slate-600 grid grid-cols-2 md:grid-cols-4 gap-3">
+    <div><div class="text-xs uppercase text-slate-400">Total</div><div class="text-2xl font-bold">{{ p.summary.total }}</div></div>
+    {% for k, v in p.summary.by_intent.items() %}
+      <div><div class="text-xs uppercase text-slate-400">{{ k }}</div><div class="text-2xl font-bold">{{ v }}</div></div>
+    {% endfor %}
+  </div>
+</div>
+
+{% if p.related_searches %}
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <h2 class="font-bold mb-2">Related Searches</h2>
+  <div class="flex flex-wrap gap-2 text-sm">
+    {% for r in p.related_searches %}
+      <span class="bg-slate-100 px-3 py-1 rounded-full">{{ r }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <h2 class="font-bold mb-3">Clusters by Intent</h2>
+  <div class="grid md:grid-cols-2 gap-4">
+    {% for intent, kws in p.clusters_by_intent.items() %}
+      <div>
+        <h3 class="font-semibold capitalize mb-1">{{ intent }} ({{ kws|length }})</h3>
+        <ul class="text-sm space-y-0.5 max-h-72 overflow-auto pr-2">
+          {% for kw in kws %}
+            <li class="border-b border-slate-50 py-1 flex justify-between">
+              <span>{{ kw.keyword }}</span>
+              <span class="text-xs text-slate-400">{{ kw.word_count }}w</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+  <h2 class="font-bold mb-3">All Keywords</h2>
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="text-left text-xs text-slate-500 uppercase border-b border-slate-200">
+        <tr><th class="py-2">Keyword</th><th>Intent</th><th>Words</th><th>Source</th></tr>
+      </thead>
+      <tbody>
+        {% for kw in p.keywords %}
+        <tr class="border-b border-slate-50 hover:bg-slate-50">
+          <td class="py-1.5">{{ kw.keyword }}</td>
+          <td class="text-xs">{{ kw.intent }}</td>
+          <td class="text-xs">{{ kw.word_count }}</td>
+          <td class="text-xs text-slate-500">{{ kw.source }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="mt-6">
+  <a href="/api/keywords/runs/{{ run.id }}" class="text-blue-600 text-sm">↘ Download full JSON</a>
+</div>
+
+{% endblock %}

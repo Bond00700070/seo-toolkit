@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}Content analysis — {{ analysis.target_keyword }}{% endblock %}
+{% block content %}
+
+{% set p = analysis.payload %}
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <div class="flex items-center justify-between flex-wrap gap-2">
+    <div>
+      <div class="text-xs uppercase text-slate-400">Analyzing for keyword</div>
+      <h1 class="text-2xl font-bold">"{{ analysis.target_keyword }}"</h1>
+      <a href="{{ p.target.final_url }}" class="text-blue-600 text-sm break-all">{{ p.target.final_url }}</a>
+    </div>
+    <div class="text-xs text-slate-500 text-right">
+      {{ analysis.created_at }}<br/>
+      SERP via <strong>{{ p.serp_provider }}</strong> · {{ analysis.locale }}
+    </div>
+  </div>
+</div>
+
+<div class="grid md:grid-cols-4 gap-3 mb-6">
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">Your words</div>
+    <div class="text-2xl font-bold">{{ p.target_word_count }}</div>
+    <div class="text-xs text-slate-500">vs avg {{ p.avg_competitor_word_count }} ({{ '%+d' % p.word_count_gap }})</div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">Density</div>
+    <div class="text-2xl font-bold">{{ p.keyword_density }}%</div>
+    <div class="text-xs text-slate-500">target ~0.5–1.5%</div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">Readability</div>
+    <div class="text-2xl font-bold">{{ p.readability_flesch }}</div>
+    <div class="text-xs text-slate-500">Flesch (higher = easier)</div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">Headings</div>
+    <div class="text-sm font-semibold">
+      {% for k, v in p.headings_summary.items() %}
+        {{ k }}={{ v }}{% if not loop.last %} · {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="grid md:grid-cols-4 gap-3 mb-6 text-sm">
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">In Title</div>
+    <div class="text-xl font-bold {% if p.keyword_in_title %}text-emerald-600{% else %}text-rose-600{% endif %}">
+      {% if p.keyword_in_title %}YES{% else %}NO{% endif %}
+    </div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">In H1</div>
+    <div class="text-xl font-bold {% if p.keyword_in_h1 %}text-emerald-600{% else %}text-rose-600{% endif %}">
+      {% if p.keyword_in_h1 %}YES{% else %}NO{% endif %}
+    </div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">In Meta Desc</div>
+    <div class="text-xl font-bold {% if p.keyword_in_meta %}text-emerald-600{% else %}text-rose-600{% endif %}">
+      {% if p.keyword_in_meta %}YES{% else %}NO{% endif %}
+    </div>
+  </div>
+  <div class="bg-white rounded-xl border border-slate-200 p-4">
+    <div class="text-xs uppercase text-slate-400">In First 100w</div>
+    <div class="text-xl font-bold {% if p.keyword_in_first_100_words %}text-emerald-600{% else %}text-rose-600{% endif %}">
+      {% if p.keyword_in_first_100_words %}YES{% else %}NO{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <h2 class="font-bold mb-3">Suggestions</h2>
+  {% if p.suggestions %}
+    <ol class="list-decimal pl-5 space-y-1.5 text-sm">
+      {% for s in p.suggestions %}
+        <li>{{ s }}</li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <p class="text-sm text-slate-500">Looks great — no obvious gaps detected.</p>
+  {% endif %}
+</div>
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+  <h2 class="font-bold mb-3">Top Semantic Gaps</h2>
+  <p class="text-xs text-slate-500 mb-2">Terms competitors use that your page doesn't (or barely uses). Weave them in naturally.</p>
+  {% if p.missing_terms %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead class="text-left text-xs text-slate-500 uppercase border-b border-slate-200">
+          <tr><th class="py-2">Term</th><th>Competitor score</th><th>Your score</th><th>Gap</th></tr>
+        </thead>
+        <tbody>
+          {% for t in p.missing_terms %}
+          <tr class="border-b border-slate-50 hover:bg-slate-50">
+            <td class="py-1.5 font-mono">{{ t.term }}</td>
+            <td>{{ '%.2f' % t.competitor_score }}</td>
+            <td>{{ '%.2f' % t.target_score }}</td>
+            <td class="text-rose-600">{{ '%.2f' % t.gap }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="text-sm text-slate-500">No significant gaps detected.</p>
+  {% endif %}
+</div>
+
+<div class="grid md:grid-cols-2 gap-6 mb-6">
+  <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h3 class="font-bold mb-2">Top SERP Results</h3>
+    <ol class="space-y-2 text-sm">
+      {% for r in p.serp_results %}
+      <li>
+        <a href="{{ r.url }}" class="text-blue-700 hover:underline">{{ r.title or r.url }}</a>
+        <div class="text-xs text-slate-500">{{ r.url }}</div>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+  <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+    <h3 class="font-bold mb-2">Competitor Titles & H1s</h3>
+    <div class="text-sm text-slate-600 mb-2 font-semibold">Titles</div>
+    <ul class="text-sm space-y-1 mb-3">
+      {% for t in p.competitor_titles %}<li class="border-b border-slate-50 py-1">{{ t }}</li>{% endfor %}
+    </ul>
+    <div class="text-sm text-slate-600 mb-2 font-semibold">H1 examples</div>
+    <ul class="text-sm space-y-1">
+      {% for h in p.competitor_h1_examples %}<li class="border-b border-slate-50 py-1">{{ h }}</li>{% endfor %}
+    </ul>
+  </div>
+</div>
+
+<div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+  <h3 class="font-bold mb-2">Your Page Snapshot</h3>
+  <div class="grid md:grid-cols-2 gap-3 text-sm">
+    <div><strong>Title:</strong> {{ p.target.title }}</div>
+    <div><strong>Status:</strong> {{ p.target.status_code }}</div>
+    <div class="md:col-span-2"><strong>Meta Description:</strong> {{ p.target.meta_description or '—' }}</div>
+    <div><strong>Canonical:</strong> {{ p.target.canonical or '—' }}</div>
+    <div><strong>Internal/External Links:</strong> {{ p.target.internal_links }} / {{ p.target.external_links }}</div>
+    <div><strong>Images:</strong> {{ p.target.images_total }} ({{ p.target.images_missing_alt }} missing alt)</div>
+    <div><strong>OG title:</strong> {{ p.target.og_title or '—' }}</div>
+  </div>
+</div>
+
+<div class="mt-6">
+  <a href="/api/content/analyses/{{ analysis.id }}" class="text-blue-600 text-sm">↘ Download full JSON</a>
+</div>
+
+{% endblock %}

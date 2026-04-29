@@ -1,0 +1,284 @@
+"""Content gap + on-page audit using TF-IDF over top SERP results."""
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import dataclass, field, asdict
+from typing import Iterable
+
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.feature_extraction import text as sk_text
+import textstat
+
+from .page_fetch import PageInfo, fetch_page
+from .serp import SerpResult
+
+
+@dataclass
+class GapTerm:
+    term: str
+    competitor_score: float
+    target_score: float
+    gap: float
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class ContentAnalysisReport:
+    target_url: str
+    target_keyword: str
+    target: dict
+    competitor_pages: list[dict]
+    avg_competitor_word_count: int
+    target_word_count: int
+    word_count_gap: int
+    keyword_density: float
+    keyword_in_title: bool
+    keyword_in_h1: bool
+    keyword_in_meta: bool
+    keyword_in_first_100_words: bool
+    readability_flesch: float
+    headings_summary: dict[str, int]
+    missing_terms: list[GapTerm]
+    extra_terms: list[GapTerm]  # terms target uses that competitors don't (less critical)
+    suggestions: list[str] = field(default_factory=list)
+    competitor_titles: list[str] = field(default_factory=list)
+    competitor_h1_examples: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        d = asdict(self)
+        d["missing_terms"] = [t.as_dict() if hasattr(t, "as_dict") else t for t in d["missing_terms"]]
+        d["extra_terms"] = [t.as_dict() if hasattr(t, "as_dict") else t for t in d["extra_terms"]]
+        return d
+
+
+_STOPWORDS = set(sk_text.ENGLISH_STOP_WORDS) | {
+    "use", "using", "used", "uses", "make", "makes", "made", "way",
+    "thing", "things", "really", "just", "like", "also", "may", "many",
+    "much", "see", "get", "want", "need", "best", "new",
+}
+
+
+def _normalize_keyword(kw: str) -> str:
+    return re.sub(r"\s+", " ", kw).strip().lower()
+
+
+def _keyword_in(text: str, kw: str) -> bool:
+    return kw.lower() in text.lower()
+
+
+def _density(text: str, kw: str) -> float:
+    if not text:
+        return 0.0
+    text_lc = text.lower()
+    matches = len(re.findall(rf"\b{re.escape(kw.lower())}\b", text_lc))
+    words = max(len(text.split()), 1)
+    return round(matches / words * 100, 3)
+
+
+def _heading_count(headings: dict[str, list[str]]) -> dict[str, int]:
+    return {k: len(v) for k, v in headings.items()}
+
+
+def _first_n_words(text: str, n: int) -> str:
+    return " ".join(text.split()[:n])
+
+
+def _build_corpus_terms(corpus: list[str], top_n: int = 100) -> tuple[list[str], np.ndarray]:
+    """Return top_n terms by mean TF-IDF across the corpus."""
+    if not any(corpus):
+        return [], np.zeros((0, 0))
+    # max_df only makes sense with multiple docs; collapse to 1.0 for tiny corpora
+    n_docs = len(corpus)
+    max_df = 0.95 if n_docs >= 4 else 1.0
+    vec = TfidfVectorizer(
+        stop_words=list(_STOPWORDS),
+        ngram_range=(1, 2),
+        min_df=1,
+        max_df=max_df,
+        token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z\-']{2,}\b",
+    )
+    try:
+        matrix = vec.fit_transform(corpus)
+    except ValueError:
+        return [], np.zeros((0, 0))
+    scores = np.asarray(matrix.mean(axis=0)).ravel()
+    feat = vec.get_feature_names_out()
+    order = np.argsort(scores)[::-1][:top_n]
+    return [feat[i] for i in order], scores[order]
+
+
+def _term_score_in_doc(term: str, doc: str) -> float:
+    if not doc:
+        return 0.0
+    doc_lc = doc.lower()
+    occurrences = len(re.findall(rf"\b{re.escape(term)}\b", doc_lc))
+    return occurrences / max(len(doc.split()), 1) * 1000.0  # per 1000 words
+
+
+async def analyze_content(
+    target_url: str,
+    target_keyword: str,
+    serp_results: list[SerpResult],
+    *,
+    competitor_limit: int = 8,
+    target_page: PageInfo | None = None,
+) -> ContentAnalysisReport:
+    """Fetch target + top competitors, compute gaps and produce a report."""
+
+    target = target_page or await fetch_page(target_url)
+
+    competitor_urls = [r.url for r in serp_results if r.url and r.url != target.final_url][:competitor_limit]
+    competitor_pages: list[PageInfo] = []
+    if competitor_urls:
+        competitor_pages = await asyncio.gather(*[fetch_page(u) for u in competitor_urls])
+    competitor_pages = [p for p in competitor_pages if p.error is None and p.word_count > 50]
+
+    keyword_lc = _normalize_keyword(target_keyword)
+    target_text = target.text or ""
+
+    # word counts
+    target_wc = target.word_count
+    avg_comp_wc = int(np.mean([p.word_count for p in competitor_pages])) if competitor_pages else 0
+
+    # term gap
+    if competitor_pages:
+        comp_corpus = [p.text for p in competitor_pages]
+        comp_terms, comp_scores = _build_corpus_terms(comp_corpus, top_n=80)
+    else:
+        comp_terms, comp_scores = [], np.zeros(0)
+
+    missing: list[GapTerm] = []
+    extra: list[GapTerm] = []
+    if comp_terms:
+        for term, c_score in zip(comp_terms, comp_scores):
+            t_score = _term_score_in_doc(term, target_text)
+            gap = float(c_score) * 1000 - t_score
+            if t_score == 0.0 and float(c_score) > 0.0:
+                missing.append(
+                    GapTerm(
+                        term=term,
+                        competitor_score=round(float(c_score) * 1000, 3),
+                        target_score=round(t_score, 3),
+                        gap=round(gap, 3),
+                    )
+                )
+            elif t_score > 0.0 and float(c_score) == 0.0:
+                extra.append(
+                    GapTerm(
+                        term=term,
+                        competitor_score=0.0,
+                        target_score=round(t_score, 3),
+                        gap=-round(t_score, 3),
+                    )
+                )
+
+    missing.sort(key=lambda x: x.gap, reverse=True)
+    missing = missing[:25]
+    extra = extra[:15]
+
+    # heading checks
+    h1s = target.headings.get("h1", []) if target.headings else []
+    headings_summary = _heading_count(target.headings or {})
+
+    keyword_in_title = _keyword_in(target.title, keyword_lc)
+    keyword_in_h1 = any(_keyword_in(h, keyword_lc) for h in h1s)
+    keyword_in_meta = _keyword_in(target.meta_description, keyword_lc)
+    first100 = _first_n_words(target_text, 100)
+    keyword_in_first_100 = _keyword_in(first100, keyword_lc)
+    density = _density(target_text, keyword_lc)
+
+    # readability
+    try:
+        flesch = float(textstat.flesch_reading_ease(target_text)) if target_text else 0.0
+    except Exception:
+        flesch = 0.0
+
+    # suggestions
+    suggestions: list[str] = []
+    if not keyword_in_title:
+        suggestions.append(
+            f'Add the target keyword "{target_keyword}" to the page <title> '
+            f"(ideally near the beginning)."
+        )
+    if not keyword_in_h1:
+        suggestions.append(
+            f'Add the target keyword "{target_keyword}" to an <h1> heading.'
+        )
+    if len(h1s) == 0:
+        suggestions.append("The page is missing an <h1>. Add exactly one <h1> with the target keyword.")
+    elif len(h1s) > 1:
+        suggestions.append(
+            f"There are {len(h1s)} <h1> tags — keep exactly one <h1> per page."
+        )
+    if not keyword_in_meta:
+        suggestions.append(
+            f'Add the target keyword "{target_keyword}" to the meta description.'
+        )
+    if not keyword_in_first_100:
+        suggestions.append(
+            f'Mention "{target_keyword}" in the first 100 words of the body.'
+        )
+    if density < 0.3:
+        suggestions.append(
+            f"Keyword density is low ({density}%). Aim for ~0.5-1.5% (don't keyword-stuff)."
+        )
+    elif density > 3.0:
+        suggestions.append(
+            f"Keyword density is too high ({density}%). Trim repetitions to stay below ~2%."
+        )
+    if avg_comp_wc and target_wc < int(avg_comp_wc * 0.7):
+        suggestions.append(
+            f"Your content is shorter ({target_wc} words) than the top-10 average "
+            f"({avg_comp_wc} words). Consider expanding with the missing terms below."
+        )
+    if target.images_total and target.images_missing_alt:
+        suggestions.append(
+            f"{target.images_missing_alt}/{target.images_total} images are missing alt text. "
+            "Add descriptive alt attributes for accessibility + image SEO."
+        )
+    if not target.canonical:
+        suggestions.append("No canonical URL found. Add <link rel='canonical' href='…'>.")
+    if not target.og_title or not target.og_description:
+        suggestions.append("Add Open Graph tags (og:title, og:description, og:image) for social previews.")
+    if missing:
+        top_missing = ", ".join(t.term for t in missing[:6])
+        suggestions.append(
+            f"Top semantic gaps vs top-10: weave these naturally into your copy → {top_missing}."
+        )
+
+    # competitor metadata snapshots
+    comp_titles = [p.title for p in competitor_pages if p.title][:competitor_limit]
+    comp_h1s: list[str] = []
+    for p in competitor_pages:
+        for h in p.headings.get("h1", []):
+            comp_h1s.append(h)
+            if len(comp_h1s) >= 8:
+                break
+        if len(comp_h1s) >= 8:
+            break
+
+    return ContentAnalysisReport(
+        target_url=target.final_url,
+        target_keyword=target_keyword,
+        target=target.as_dict(),
+        competitor_pages=[p.as_dict() for p in competitor_pages],
+        avg_competitor_word_count=avg_comp_wc,
+        target_word_count=target_wc,
+        word_count_gap=avg_comp_wc - target_wc if avg_comp_wc else 0,
+        keyword_density=density,
+        keyword_in_title=keyword_in_title,
+        keyword_in_h1=keyword_in_h1,
+        keyword_in_meta=keyword_in_meta,
+        keyword_in_first_100_words=keyword_in_first_100,
+        readability_flesch=round(flesch, 2),
+        headings_summary=headings_summary,
+        missing_terms=missing,
+        extra_terms=extra,
+        suggestions=suggestions,
+        competitor_titles=comp_titles,
+        competitor_h1_examples=comp_h1s,
+    )
