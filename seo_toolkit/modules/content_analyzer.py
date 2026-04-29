@@ -6,10 +6,26 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Iterable
 
-import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.feature_extraction import text as sk_text
 import textstat
+
+# Lazy-imported to keep startup memory low; loaded on first analysis call.
+np = None  # type: ignore[assignment]
+TfidfVectorizer = None  # type: ignore[assignment]
+sk_text = None  # type: ignore[assignment]
+
+
+def _ensure_sklearn() -> None:
+    global np, TfidfVectorizer, sk_text, _STOPWORDS
+    if TfidfVectorizer is not None:
+        return
+    import numpy as _np
+    from sklearn.feature_extraction.text import TfidfVectorizer as _Tfidf
+    from sklearn.feature_extraction import text as _sk_text
+
+    np = _np
+    TfidfVectorizer = _Tfidf
+    sk_text = _sk_text
+    _STOPWORDS = set(_sk_text.ENGLISH_STOP_WORDS) | _CUSTOM_STOPWORDS
 
 from .page_fetch import PageInfo, fetch_page
 from .serp import SerpResult
@@ -55,11 +71,12 @@ class ContentAnalysisReport:
         return d
 
 
-_STOPWORDS = set(sk_text.ENGLISH_STOP_WORDS) | {
+_CUSTOM_STOPWORDS = {
     "use", "using", "used", "uses", "make", "makes", "made", "way",
     "thing", "things", "really", "just", "like", "also", "may", "many",
     "much", "see", "get", "want", "need", "best", "new",
 }
+_STOPWORDS: set[str] = set(_CUSTOM_STOPWORDS)  # extended on first sklearn load
 
 
 def _normalize_keyword(kw: str) -> str:
@@ -87,8 +104,9 @@ def _first_n_words(text: str, n: int) -> str:
     return " ".join(text.split()[:n])
 
 
-def _build_corpus_terms(corpus: list[str], top_n: int = 100) -> tuple[list[str], np.ndarray]:
+def _build_corpus_terms(corpus: list[str], top_n: int = 100):
     """Return top_n terms by mean TF-IDF across the corpus."""
+    _ensure_sklearn()
     if not any(corpus):
         return [], np.zeros((0, 0))
     # max_df only makes sense with multiple docs; collapse to 1.0 for tiny corpora
@@ -142,14 +160,17 @@ async def analyze_content(
 
     # word counts
     target_wc = target.word_count
-    avg_comp_wc = int(np.mean([p.word_count for p in competitor_pages])) if competitor_pages else 0
+    avg_comp_wc = (
+        int(sum(p.word_count for p in competitor_pages) / len(competitor_pages))
+        if competitor_pages else 0
+    )
 
     # term gap
     if competitor_pages:
         comp_corpus = [p.text for p in competitor_pages]
         comp_terms, comp_scores = _build_corpus_terms(comp_corpus, top_n=80)
     else:
-        comp_terms, comp_scores = [], np.zeros(0)
+        comp_terms, comp_scores = [], []
 
     missing: list[GapTerm] = []
     extra: list[GapTerm] = []
